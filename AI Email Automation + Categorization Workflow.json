@@ -1,0 +1,1056 @@
+{
+  "name": "AI Email Automation + Categorization",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {}
+      },
+      "id": "d5114074-740d-49be-ac38-e18532fc6029",
+      "name": "📥 Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1,
+      "position": [
+        -848,
+        1024
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "I32BMmfrO7w8q95p",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const item = $input.first().json;\n\n  // ── Sender: check all possible locations ──\n  const rawFrom = item.from || item.From || item.raw?.From || item.raw?.from || '';\n  const fromName = rawFrom.match(/^([^<]+)</)?.[1]?.trim() || rawFrom.split('@')[0] || rawFrom;\n  const fromEmail = rawFrom.match(/<([^>]+)>/)?.[1] || rawFrom;\n\n  // ── Subject: check all possible locations ──\n  const subject =\n    item.subject ||\n    item.Subject ||\n    item.raw?.Subject ||\n    item.raw?.subject ||\n    item.headers?.subject ||\n    '(No Subject)';\n\n  // ── Body: try all sources in priority order ──\n  let body =\n    item.text ||\n    item.textPlain ||\n    item.body?.text ||\n    '';\n\n  // Fallback: decode from payload parts if available\n  if (!body && item.raw?.payload?.parts) {\n    for (const part of item.raw.payload.parts) {\n      if (part.mimeType === 'text/plain' && part.body?.data) {\n        body = Buffer.from(part.body.data, 'base64url').toString('utf-8');\n        break;\n      }\n    }\n  }\n\n  // Fallback: decode single-part payload\n  if (!body && item.raw?.payload?.body?.data) {\n    body = Buffer.from(item.raw.payload.body.data, 'base64url').toString('utf-8');\n  }\n\n  // Last resort: use snippet\n  if (!body) {\n    body = item.raw?.snippet || item.snippet || '';\n  }\n\n  // Clean HTML entities and signatures\n  body = body\n    .replace(/&lt;/g, '<')\n    .replace(/&gt;/g, '>')\n    .replace(/&amp;/g, '&')\n    .replace(/&quot;/g, '\"')\n    .replace(/&#39;/g, \"'\")\n    .replace(/[-_]{2,}[\\r\\n][\\s\\S]*$/, '') // strip signatures\n    .trim();\n\n  const bodyTruncated = body.substring(0, 2000);\n\n  // ── Other metadata ──\n  const messageId   = item.id || item.messageId || item.raw?.id || '';\n  const threadId    = item.threadId || item.raw?.threadId || messageId;\n  const receivedAt  = item.date || item.raw?.internalDate\n    ? new Date(parseInt(item.raw?.internalDate)).toISOString()\n    : new Date().toISOString();\n  const attachmentCount = item.attachments?.length || 0;\n\n  // ── Anti-loop detection ──\n  const isAutoReply = Boolean(\n    item.headers?.['x-autoreply'] ||\n    item.headers?.['auto-submitted'] ||\n    subject.toLowerCase().includes('auto:') ||\n    subject.toLowerCase().includes('out of office') ||\n    subject.toLowerCase().includes('automatic reply')\n  );\n\n  return [{\n    json: {\n      from: rawFrom,\n      fromName,\n      fromEmail,\n      subject,\n      body: bodyTruncated,\n      bodyFull: body,\n      wasTruncated: body.length > 2000,\n      messageId,\n      threadId,\n      receivedAt,\n      attachmentCount,\n      isAutoReply,\n      raw: item.raw,\n      processingStarted: new Date().toISOString(),\n      workflowVersion: '1.0.0'\n    }\n  }];\n\n} catch (error) {\n  return [{\n    json: {\n      error: true,\n      errorNode: 'Email Data Extractor',\n      errorMessage: error.message,\n      suggestedFix: 'Inspect the raw trigger output using Test Step and check the exact field names returned by Gmail.',\n      timestamp: new Date().toISOString()\n    }\n  }];\n}"
+      },
+      "id": "83cc3c8d-3240-4ee2-acb3-38b0b349ca7e",
+      "name": "🔧 Extract Email Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -624,
+        1024
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "check-auto-reply",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": true,
+              "operator": {
+                "type": "array",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "11df4a4e-33d6-4242-b261-bc7d32801fbb",
+      "name": "🛡️ Filter: Skip Auto-Replies & Errors",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aiResult.category }}",
+                    "rightValue": "URGENT",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "dd9e3de3-c333-4844-bfda-2bbef7e53adb"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "URGENT"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aiResult.category }}",
+                    "rightValue": "CLIENT",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "621c1c3b-6753-4131-98d0-d52c5af98fc4"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CLIENT"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aiResult.category }}",
+                    "rightValue": "INVOICE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "93c78f57-a9f2-40d5-ad69-1cdd2d879e51"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "INVOICE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aiResult.category }}",
+                    "rightValue": "MEETING",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "abf2dd9e-902b-4aec-9e26-021263f06568"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "MEETING"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aiResult.category }}",
+                    "rightValue": "SPAM",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "f375a4f9-4a1e-47dc-af94-0734d72ec98f"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "SPAM"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aiResult.category }}",
+                    "rightValue": "FOLLOW_UP",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "255223f0-7ab0-4314-96ef-770a6749e856"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "FOLLOW_UP"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "bc9615b1-fcdb-4946-a190-b7ee402f1870",
+                    "leftValue": "={{ $json.aiResult.category }}",
+                    "rightValue": "=INFO",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "INFO"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "ea109f11-f329-40b1-9a2f-3945cfc4f377",
+      "name": "🔀 Email Category Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        272,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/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",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"🚨 *URGENT EMAIL RECEIVED*\",\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": { \"type\": \"plain_text\", \"text\": \"🚨 Urgent Email Alert\" }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*From:*\\n{{ $json.fromName }} <{{ $json.fromEmail }}>\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Priority:*\\n{{ $json.aiResult.priority }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Subject:*\\n{{ $json.subject }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Sentiment:*\\n{{ $json.aiResult.sentiment }}\" }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Summary:*\\n{{ $json.aiResult.summary }}\" }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Tags:* {{ $json.aiResult.tags.join(', ') }}\" }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "f7726ad1-a622-46d8-b2b2-c676258172b4",
+      "name": "🚨 Slack: Urgent Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        496,
+        304
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "create"
+      },
+      "id": "7bde6940-7515-4f2b-ac81-b68402faf7cc",
+      "name": "✍️ Create Draft Reply (Client)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        496,
+        496
+      ],
+      "webhookId": "6588369c-7d05-4ff1-a1b7-569ed100a5ea",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "I32BMmfrO7w8q95p",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.messageId }}",
+        "labelIds": [
+          "SPAM"
+        ]
+      },
+      "id": "9073b047-ccd8-4531-9e06-ccbfb3c383fe",
+      "name": "🗑️ Archive Spam",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        496,
+        1168
+      ],
+      "webhookId": "e5c3ed32-1919-4f13-92ac-cd74a51d3757",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "I32BMmfrO7w8q95p",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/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",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"📅 *Meeting Request* from {{ $json.fromName }}\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Meeting Request:* {{ $json.subject }}\\n*From:* {{ $json.fromEmail }}\\n*Summary:* {{ $json.aiResult.summary }}\" }\n    },\n    {\n      \"type\": \"actions\",\n      \"elements\": [\n        { \"type\": \"button\", \"text\": { \"type\": \"plain_text\", \"text\": \"✅ Accept\" }, \"style\": \"primary\", \"value\": \"accept\" },\n        { \"type\": \"button\", \"text\": { \"type\": \"plain_text\", \"text\": \"❌ Decline\" }, \"style\": \"danger\", \"value\": \"decline\" },\n        { \"type\": \"button\", \"text\": { \"type\": \"plain_text\", \"text\": \"📅 Suggest Times\" }, \"value\": \"suggest\" }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "07483697-d6f7-407c-ab81-92009915b8e5",
+      "name": "📅 Slack: Meeting Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        496,
+        976
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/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",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"🧾 *Invoice Email Detected* — Needs Processing\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Invoice/Payment Email*\\n*From:* {{ $json.fromEmail }}\\n*Subject:* {{ $json.subject }}\\n*Summary:* {{ $json.aiResult.summary }}\\n*Attachments:* {{ $json.attachmentCount }}\" }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "0a50782b-ee51-4e02-bc69-d9b9eff9eb06",
+      "name": "🧾 Notify: Invoice Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        496,
+        688
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE: Error Handler\n// PURPOSE: Centralized error logging and alerting\n// ============================================================\n\nconst items = $input.all();\nconst errorOutputs = [];\n\nfor (const item of items) {\n  const data = item.json;\n  \n  // Determine error details\n  const errorNode = data.errorNode || data.node || 'Unknown Node';\n  const errorMessage = data.errorMessage || data.error?.message || JSON.stringify(data.error) || 'Unknown error';\n  const suggestedFix = data.errorSuggestedFix || getSuggestedFix(errorMessage);\n  \n  errorOutputs.push({\n    json: {\n      errorTimestamp: new Date().toISOString(),\n      errorNode,\n      errorMessage,\n      suggestedFix,\n      originalData: data,\n      workflowId: $workflow.id,\n      executionId: $execution.id\n    }\n  });\n}\n\n// Helper: suggest fixes based on error patterns\nfunction getSuggestedFix(errorMsg) {\n  if (!errorMsg) return 'Check n8n execution logs for details.';\n  \n  const msg = errorMsg.toLowerCase();\n  \n  if (msg.includes('unauthorized') || msg.includes('401')) {\n    return '🔑 Authentication failed. Go to Credentials and re-authenticate the relevant service.';\n  }\n  if (msg.includes('rate limit') || msg.includes('429') || msg.includes('too many requests')) {\n    return '⏳ Rate limit hit. Add a Wait node (60 seconds) before this node, or reduce polling frequency.';\n  }\n  if (msg.includes('quota') || msg.includes('billing')) {\n    return '💳 API quota exceeded. Check your OpenAI/Google billing dashboard and upgrade if needed.';\n  }\n  if (msg.includes('connection') || msg.includes('econnrefused') || msg.includes('network')) {\n    return '🌐 Network error. Check if the external service is down. Retry in a few minutes.';\n  }\n  if (msg.includes('json') || msg.includes('parse')) {\n    return '📝 JSON parsing failed. The AI likely returned non-JSON text. Add explicit JSON instructions to your prompt.';\n  }\n  if (msg.includes('not found') || msg.includes('404')) {\n    return '🔍 Resource not found. Verify IDs (Sheet ID, document ID) are correct and the resource still exists.';\n  }\n  if (msg.includes('scope') || msg.includes('permission')) {\n    return '🔐 Insufficient permissions. Re-authorize the OAuth2 connection and ensure all required scopes are granted.';\n  }\n  \n  return '⚙️ Unexpected error. Check the n8n execution log and the node configuration. Consider enabling continueOnFail for non-critical nodes.';\n}\n\nreturn errorOutputs;"
+      },
+      "id": "2d6d9502-5bfa-46cc-8efc-1ac77135e83f",
+      "name": "🚨 Central Error Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        1360
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ZB9uFAz-oBz3Dh0aqe1ACzNLGJl7qZOQcfNoVxdfjaw",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Error Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "🚨  Error Log  —  Auto-populated by n8n  •  Review regularly to diagnose workflow issues"
+          ],
+          "schema": [
+            {
+              "id": "🚨  Error Log  —  Auto-populated by n8n  •  Review regularly to diagnose workflow issues",
+              "displayName": "🚨  Error Log  —  Auto-populated by n8n  •  Review regularly to diagnose workflow issues",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "5d657541-3122-4b1e-bd4c-5e9224e8654f",
+      "name": "📋 Log Error to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        -560,
+        1376
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "41laxcHYE5JIvGtJ",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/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",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"⚠️ *n8n Email Workflow Error*\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Error in:* `{{ $json.errorNode }}`\\n*Message:* {{ $json.errorMessage }}\\n\\n*Suggested Fix:*\\n{{ $json.suggestedFix }}\" }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "7cc6bd38-614e-4637-ab80-53c0135e5f98",
+      "name": "📢 Slack: Error Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        1360
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer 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"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama-3.1-8b-instant\",\n  \"temperature\": 0.1,\n  \"max_tokens\": 800,\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an email classifier. Return ONLY valid JSON, no markdown, no backticks, no explanation.\\n\\nClassify into exactly one of these categories:\\n- URGENT: Time-sensitive, requires immediate attention today\\n- CLIENT: Communication from a client or customer\\n- INVOICE: Related to billing, payments, invoices, or financial transactions\\n- MEETING: Meeting requests, scheduling, calendar invites\\n- SPAM: Promotional, unsolicited, or junk email\\n- INFO: General information, newsletters, updates that are FYI only\\n- FOLLOW_UP: Requires a follow-up action or response later\\n\\nReturn this exact JSON structure with absolutely no other text:\\n{\\n  \\\"category\\\": \\\"CATEGORY_HERE\\\",\\n  \\\"priority\\\": \\\"HIGH|MEDIUM|LOW\\\",\\n  \\\"sentiment\\\": \\\"POSITIVE|NEUTRAL|NEGATIVE\\\",\\n  \\\"actionRequired\\\": true,\\n  \\\"summary\\\": \\\"One sentence summary of the email\\\",\\n  \\\"tags\\\": [\\\"tag1\\\", \\\"tag2\\\"],\\n  \\\"suggestedReply\\\": \\\"A professional draft reply if appropriate, or null if no reply needed\\\",\\n  \\\"confidence\\\": 0.95,\\n  \\\"reasoning\\\": \\\"Brief explanation of classification\\\"\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Classify this email:\\n\\nFROM: {{ $json.fromName }} <{{ $json.fromEmail }}>\\nSUBJECT: {{ $json.subject }}\\nRECEIVED: {{ $json.receivedAt }}\\nATTACHMENTS: {{ $json.attachmentCount }}\\n\\nBODY:\\n{{ $json.body }}\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "98e62570-e33b-483c-a0d5-7cbb9e0332e7",
+      "name": "🤖 AI Email Classifier2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -176,
+        880
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "try {\n  const aiResponse = $input.first().json;\n  let aiText =\n    aiResponse?.choices?.[0]?.message?.content ||\n    aiResponse?.content?.[0]?.text || '';\n  if (!aiText) throw new Error('Empty AI response');\n  aiText = aiText.replace(/```json\\s*/gi, '').replace(/```\\s*/g, '').trim();\n  let aiResult;\n  try {\n    aiResult = JSON.parse(aiText);\n  } catch(e) {\n    const m = aiText.match(/\\{[\\s\\S]*\\}/);\n    if (m) aiResult = JSON.parse(m[0]);\n    else throw new Error('Cannot parse JSON: ' + aiText.substring(0, 200));\n  }\n  const CATS  = ['URGENT','CLIENT','INVOICE','MEETING','SPAM','INFO','FOLLOW_UP'];\n  const PRIOS = ['HIGH','MEDIUM','LOW'];\n  const SENTS = ['POSITIVE','NEUTRAL','NEGATIVE'];\n  const category  = CATS.includes((aiResult.category  || '').toUpperCase()) ? aiResult.category.toUpperCase()  : 'INFO';\n  const priority  = PRIOS.includes((aiResult.priority  || '').toUpperCase()) ? aiResult.priority.toUpperCase()  : 'MEDIUM';\n  const sentiment = SENTS.includes((aiResult.sentiment || '').toUpperCase()) ? aiResult.sentiment.toUpperCase() : 'NEUTRAL';\n  let emailData = {};\n  const namesToTry = [\n    '🛡️ Filter: Skip Auto-Replies & Errors',\n    'Filter: Skip Auto-Replies & Errors',\n    '🔧 Extract Email Data',\n    'Extract Email Data'\n  ];\n  for (const name of namesToTry) {\n    try {\n      const d = $(name).first().json;\n      if (d && d.fromEmail) { emailData = d; break; }\n    } catch(e) {}\n  }\n  return [{\n    json: {\n      fromName:        emailData.fromName        || '',\n      fromEmail:       emailData.fromEmail       || '',\n      subject:         emailData.subject         || '',\n      body:            emailData.body            || '',\n      messageId:       emailData.messageId       || '',\n      threadId:        emailData.threadId        || '',\n      receivedAt:      emailData.receivedAt      || '',\n      attachmentCount: emailData.attachmentCount || 0,\n      aiResult: {\n        category,\n        priority,\n        sentiment,\n        actionRequired: Boolean(aiResult.actionRequired),\n        summary:        aiResult.summary        || '',\n        tags:           Array.isArray(aiResult.tags) ? aiResult.tags : [],\n        suggestedReply: aiResult.suggestedReply || null,\n        confidence:     parseFloat(aiResult.confidence) || 0.8,\n        reasoning:      aiResult.reasoning      || ''\n      },\n      tokenUsage: {\n        promptTokens:     aiResponse.usage ? aiResponse.usage.prompt_tokens     : 0,\n        completionTokens: aiResponse.usage ? aiResponse.usage.completion_tokens : 0,\n        totalTokens:      aiResponse.usage ? aiResponse.usage.total_tokens      : 0\n      },\n      classificationSuccess: true,\n      processedAt: new Date().toISOString()\n    }\n  }];\n} catch (error) {\n  return [{\n    json: {\n      error: true,\n      errorMessage: error.message,\n      aiResult: {\n        category: 'INFO', priority: 'MEDIUM', sentiment: 'NEUTRAL',\n        actionRequired: false, summary: 'Classification failed',\n        tags: ['error'], suggestedReply: null, confidence: 0, reasoning: ''\n      },\n      classificationSuccess: false,\n      processedAt: new Date().toISOString()\n    }\n  }];\n}"
+      },
+      "id": "9375e2af-f1c4-480a-9fab-d06164210933",
+      "name": "Parse AI Response1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        816
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ZB9uFAz-oBz3Dh0aqe1ACzNLGJl7qZOQcfNoVxdfjaw",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Error Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $json.errorTimestamp }}",
+            "Error Node": "={{ $json.errorNode }}",
+            "Error Message": "={{ $json.errorMessage }}",
+            "Suggested Fix": "={{ $json.suggestedFix }}",
+            "Execution ID": "={{ $execution.id }}"
+          },
+          "schema": [
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Error Node",
+              "displayName": "Error Node",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Error Message",
+              "displayName": "Error Message",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Suggested Fix",
+              "displayName": "Suggested Fix",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Execution ID",
+              "displayName": "Execution ID",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "645dfc41-3eb2-416d-bab2-a15898b62f96",
+      "name": "📋 Log Error to Sheet1",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        496,
+        1360
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "41laxcHYE5JIvGtJ",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\n\n// Handle ISO timestamps → readable format\nconst fmt = (ts) => {\n  if (!ts) return '';\n  try { return new Date(ts).toISOString().replace('T', ' ').substring(0, 19); }\n  catch { return ts; }\n};\n\nreturn [{\n  json: {\n    processedAt:           fmt(d.processedAt || d.timestamp || new Date().toISOString()),\n    receivedAt:            fmt(d.receivedAt),\n    fromName:              d.fromName || '',\n    fromEmail:             d.fromEmail || '',\n    subject:               d.subject || '',\n    messageId:             d.messageId || '',\n    attachmentCount:       d.attachmentCount || 0,\n    classificationSuccess: d.classificationSuccess ?? false,\n    classificationError:   d.classificationError || '',\n    aiResult: {\n      category:       d.aiResult?.category || 'INFO',\n      priority:       d.aiResult?.priority || 'MEDIUM',\n      sentiment:      d.aiResult?.sentiment || 'NEUTRAL',\n      actionRequired: d.aiResult?.actionRequired ?? false,\n      summary:        d.aiResult?.summary || '',\n      tags:           Array.isArray(d.aiResult?.tags) ? d.aiResult.tags : [],\n      suggestedReply: d.aiResult?.suggestedReply || null,\n      confidence:     d.aiResult?.confidence || 0,\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        640
+      ],
+      "id": "370e3078-0f9b-43a3-b128-28822d23e539",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ZB9uFAz-oBz3Dh0aqe1ACzNLGJl7qZOQcfNoVxdfjaw",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Email Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $json.processedAt }}",
+            "Received At": "={{ $json.receivedAt }}",
+            "From Name": "={{ $json.fromName }}",
+            "From Email": "={{ $json.fromEmail }}",
+            "Subject": "={{ $json.subject }}",
+            "Category": "={{ $json.aiResult.category }}",
+            "Priority": "={{ $json.aiResult.priority }}",
+            "Sentiment": "={{ $json.aiResult.sentiment }}",
+            "Action Required": "={{ $json.aiResult.actionRequired }}",
+            "Summary": "={{ $json.aiResult.summary }}",
+            "Tags": "={{ $json.aiResult.tags.join(', ') }}",
+            "Confidence": "={{ $json.aiResult.confidence }}",
+            "Auto Reply Sent": "={{ $json.aiResult.suggestedReply ? 'Draft Created' : 'None' }}",
+            "Attachments": "={{ $json.attachmentCount }}",
+            "Message ID": "={{ $json.messageId }}",
+            "Classification Success": "={{ $json.classificationSuccess }}",
+            "Error Notes": "={{ $json.classificationError || '' }}"
+          },
+          "matchingColumns": [
+            "Timestamp"
+          ],
+          "schema": [
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "Received At",
+              "displayName": "Received At",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "From Name",
+              "displayName": "From Name",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "From Email",
+              "displayName": "From Email",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Subject",
+              "displayName": "Subject",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Category",
+              "displayName": "Category",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Priority",
+              "displayName": "Priority",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Sentiment",
+              "displayName": "Sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Action Required",
+              "displayName": "Action Required",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Summary",
+              "displayName": "Summary",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Tags",
+              "displayName": "Tags",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Confidence",
+              "displayName": "Confidence",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Auto Reply Sent",
+              "displayName": "Auto Reply Sent",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Attachments",
+              "displayName": "Attachments",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Message ID",
+              "displayName": "Message ID",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Classification Success",
+              "displayName": "Classification Success",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "Error Notes",
+              "displayName": "Error Notes",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "dc32484e-554d-4f8f-a3a7-205ad7b40a8b",
+      "name": "📊 Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        944,
+        640
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "41laxcHYE5JIvGtJ",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "onError": "continueErrorOutput"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "📥 Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "🔧 Extract Email Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔧 Extract Email Data": {
+      "main": [
+        [
+          {
+            "node": "🛡️ Filter: Skip Auto-Replies & Errors",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🚨 Central Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🛡️ Filter: Skip Auto-Replies & Errors": {
+      "main": [
+        [],
+        [
+          {
+            "node": "🤖 AI Email Classifier2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔀 Email Category Router": {
+      "main": [
+        [
+          {
+            "node": "🚨 Slack: Urgent Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "✍️ Create Draft Reply (Client)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🧾 Notify: Invoice Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "📅 Slack: Meeting Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🗑️ Archive Spam",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🚨 Slack: Urgent Alert": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "✍️ Create Draft Reply (Client)": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧾 Notify: Invoice Email": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📅 Slack: Meeting Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🗑️ Archive Spam": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🚨 Central Error Handler": {
+      "main": [
+        [
+          {
+            "node": "📋 Log Error to Sheet1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Log Error to Sheet": {
+      "main": [
+        []
+      ]
+    },
+    "🤖 AI Email Classifier2": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🚨 Central Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response1": {
+      "main": [
+        [
+          {
+            "node": "🔀 Email Category Router",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🚨 Central Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📋 Log Error to Sheet1": {
+      "main": [
+        [
+          {
+            "node": "📢 Slack: Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "📊 Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "09c77322-0c45-4a8c-84ff-9b6f0c668cde",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "8ed8ab66aaacda2639e35019f4b2892be5305f4256136ed3632bf40256257dc3"
+  },
+  "id": "8m7fF7QJd0aq8yEL0Ay_c",
+  "tags": []
+}
