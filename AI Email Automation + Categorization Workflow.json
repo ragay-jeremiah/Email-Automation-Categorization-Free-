@@ -459,7 +459,7 @@
           "parameters": [
             {
               "name": "Authorization",
-              "value": "Bearer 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"
+              "value": "Bearer "
             },
             {
               "name": "Content-Type",
